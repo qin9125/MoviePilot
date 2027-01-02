@@ -4,6 +4,7 @@
 
 import re
 import time
+from math import isfinite
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 
@@ -28,6 +29,7 @@ from app.schemas.mediaserver import (
 from app.schemas.mediaserver import MediaServerItemUserState as _SchemaMediaServerItemUserState
 from app.schemas.mediaserver import MediaServerLibrary as _SchemaMediaServerLibrary
 from app.schemas.mediaserver import MediaServerMediaSource as _SchemaMediaServerMediaSource
+from app.schemas.mediaserver import MediaServerMediaStream as _SchemaMediaServerMediaStream
 from app.schemas.mediaserver import MediaServerPlayItem as _SchemaMediaServerPlayItem
 from app.schemas.mediaserver import RefreshMediaItem as _SchemaRefreshMediaItem
 from app.schemas.mediaserver import WebhookEventInfo as _SchemaWebhookEventInfo
@@ -88,6 +90,102 @@ def _select_stream_file(files: object, requested: Optional[str]) -> Optional[str
         if "can_play" not in entry and fallback is None:
             fallback = guid
     return fallback
+
+
+def _frame_rate(value: object) -> Optional[float]:
+    """
+    解析飞牛视频流报告的帧率文本，例如 ``25 fps`` 或 ``24000/1001``。
+
+    :param value: 原始帧率字段
+    :return: 正的有限平均帧率；无法解析时为 None
+    """
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return None
+    token = raw.split()[0]
+    try:
+        if "/" in token:
+            num, den = token.split("/", 1)
+            rate = float(num) / float(den)
+        else:
+            rate = float(token)
+    except (ValueError, ZeroDivisionError):
+        return None
+    return rate if isfinite(rate) and rate > 0 else None
+
+
+def _fn_video_range(color_range_type: object, dv_profile: object) -> Optional[str]:
+    """
+    把飞牛视频动态范围映射为统一轨道值，兼容 Dolby Vision 的 dv_profile 标记。
+
+    :param color_range_type: 飞牛 color_range_type 字段，例如 SDR、PQ、HLG
+    :param dv_profile: 飞牛 Dolby Vision 配置档，大于 0 表示 DV 内容
+    :return: 统一 video_range 值；未知标记保留原文，缺失时为 None
+    """
+    raw = str(color_range_type or "").strip().upper()
+    if raw in {"PQ", "HLG", "HDR", "HDR10", "HDR10+", "DOLBYVISION", "DOLBY_VISION", "DV"}:
+        return "PQ" if raw in {"DOLBYVISION", "DOLBY_VISION", "DV"} else raw
+    if raw == "SDR":
+        return "SDR"
+    if isinstance(dv_profile, (int, float)) and isfinite(dv_profile) and dv_profile > 0:
+        return "PQ"
+    return raw or None
+
+
+def _parse_fn_stream(raw: Dict[str, Any]) -> _SchemaMediaServerMediaStream:
+    """
+    将飞牛流列表中的单个视频、音频或字幕轨道转换为统一轨道模型。
+
+    :param raw: 飞牛 video_streams / audio_streams / subtitle_streams 单条记录
+    :return: 统一轨道模型
+    """
+    raw_type = str(raw.get("codec_type") or "").casefold()
+    stream_type: Any = raw_type if raw_type in {"video", "audio", "subtitle"} else "unknown"
+    codec = str(raw.get("codec_name") or "").lower() or None
+    index = raw.get("index") if isinstance(raw.get("index"), int) else None
+    return _SchemaMediaServerMediaStream(
+        index=index,
+        type=stream_type,
+        codec=codec,
+        language=raw.get("language"),
+        title=raw.get("title") or None,
+        is_default=bool(raw.get("is_default") in (1, True, "1")),
+        is_forced=bool(raw.get("is_forced") in (1, True, "1")),
+        channels=raw.get("channels") if isinstance(raw.get("channels"), int) else None,
+        channel_layout=raw.get("channel_layout") or None,
+        bitrate=raw.get("bps") if isinstance(raw.get("bps"), int) else None,
+        width=raw.get("width") if isinstance(raw.get("width"), int) else None,
+        height=raw.get("height") if isinstance(raw.get("height"), int) else None,
+        video_range=_fn_video_range(raw.get("color_range_type"), raw.get("dv_profile")) if stream_type == "video" else None,
+        profile=raw.get("profile") or None,
+        bit_depth=raw.get("bit_depth") if isinstance(raw.get("bit_depth"), int) else None,
+        frame_rate=_frame_rate(raw.get("avg_frame_rate") or raw.get("r_frame_rate")) if stream_type == "video" else None,
+    )
+
+
+def _fn_streams_by_guid(
+    data: Dict[str, Any],
+) -> Tuple[Dict[str, List[_SchemaMediaServerMediaStream]], Dict[str, Dict[str, Any]]]:
+    """
+    按媒体文件标识归组轨道，同时保留首条视频流用于补齐版本时长和封装信息。
+
+    :param data: 飞牛流列表接口的响应数据
+    :return: 文件轨道表及文件首条视频流表；缺失或非列表集合不参与解析
+    """
+    streams: Dict[str, List[_SchemaMediaServerMediaStream]] = {}
+    videos: Dict[str, Dict[str, Any]] = {}
+    for key in ("video_streams", "audio_streams", "subtitle_streams"):
+        raw_streams = data.get(key)
+        if not isinstance(raw_streams, list):
+            continue
+        for row in raw_streams:
+            if not isinstance(row, dict) or not row.get("media_guid"):
+                continue
+            guid = str(row["media_guid"])
+            streams.setdefault(guid, []).append(_parse_fn_stream(row))
+            if str(row.get("codec_type") or "").casefold() == "video" and guid not in videos:
+                videos[guid] = row
+    return streams, videos
 
 
 class TrimeMedia:
@@ -971,6 +1069,8 @@ class TrimeMedia:
         raw_files = reply.data.get("files")
         if not isinstance(raw_files, list):
             return []
+        # 轨道信息由飞牛按文件单独返回，用 media_guid 关联到 files 中的文件标识。
+        streams_by_guid, video_by_guid = _fn_streams_by_guid(reply.data)
         sources: list[_SchemaMediaServerMediaSource] = []
         for entry in raw_files:
             if not isinstance(entry, dict):
@@ -986,21 +1086,31 @@ class TrimeMedia:
             raw_container = str(entry.get("container") or entry.get("format") or "").strip().lstrip(".").lower()
             if not raw_container and display_name and "." in display_name:
                 raw_container = Path(display_name).suffix.lstrip(".").lower()
+            video = video_by_guid.get(guid)
+            if video and not raw_container:
+                raw_container = str(video.get("wrapper") or "").strip().lstrip(".").lower()
             raw_size = entry.get("size") or entry.get("file_size")
             size = int(raw_size) if isinstance(raw_size, int) and raw_size > 0 else None
-            raw_duration = entry.get("duration")
+            raw_duration = (
+                video.get("duration")
+                if video is not None and video.get("duration")
+                else entry.get("duration")
+            )
             duration_ms = (
                 int(raw_duration * 1000)
                 if isinstance(raw_duration, (int, float)) and raw_duration > 0
                 else default_duration_ms
             )
+            bitrate = video.get("bps") if video is not None and isinstance(video.get("bps"), int) else None
             sources.append(
                 _SchemaMediaServerMediaSource(
                     id=guid,
                     name=display_name or guid,
                     container=raw_container or None,
                     size=size,
+                    bitrate=bitrate,
                     duration_ms=duration_ms,
+                    streams=streams_by_guid.get(guid, []),
                 )
             )
         return sources
@@ -1008,7 +1118,13 @@ class TrimeMedia:
     def get_item_detail(
         self, item_id: str, username: Optional[str] = None
     ) -> Optional[_SchemaMediaServerItemDetail]:
-        """获取飞牛单个条目完整详情。"""
+        """
+        获取飞牛条目及各可播放版本的轨道，条目缺少时长时使用首版本回填。
+
+        :param item_id: 飞牛条目标识
+        :param username: 兼容统一接口的用户名，查询沿用当前飞牛账号
+        :return: 统一详情；未认证、条目不存在或缺少标题时为空
+        """
         _ = username
         if not self.is_authenticated() or not self._api or not item_id:
             return None
@@ -1026,8 +1142,12 @@ class TrimeMedia:
         host = (self._playhost or self._host or "").rstrip("/")
         can_play = raw.type in {fnapi.Type.MOVIE, fnapi.Type.EPISODE, fnapi.Type.VIDEO}
         media_sources = self._detail_media_sources(base.item_id, base.duration_ms) if can_play else []
+        payload = base.model_dump()
+        # 条目接口缺少时长时才回填，避免首版本覆盖条目已有的时长。
+        if not base.duration_ms and media_sources and media_sources[0].duration_ms:
+            payload["duration_ms"] = media_sources[0].duration_ms
         return _SchemaMediaServerItemDetail(
-            **base.model_dump(),
+            **payload,
             media_source=media_source,
             media_id=media_id,
             tmdb_id=str(raw.tmdb_id) if raw.tmdb_id else None,

@@ -5,12 +5,14 @@
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import urljoin, urlsplit
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.adapters import mediastream
+from app.adapters.system import locallibrary as files
 from app.adapters.web.security import access
 from app.api.dependencies.auth import get_auth_service
 from app.api.endpoints import mediaserver
@@ -79,7 +81,7 @@ def playback(monkeypatch: pytest.MonkeyPatch):
     app.dependency_overrides[get_auth_service] = lambda: SimpleNamespace(get_user_by_id=lambda _: member)
     app.dependency_overrides[mediaserver.require_library] = lambda: TokenPayload(sub=1, username="viewer")
     with TestClient(app) as http:
-        yield SimpleNamespace(http=http, api=api, chain=chain, validator=validator, upstream=upstream,
+        yield SimpleNamespace(http=http, api=api, server=client, chain=chain, validator=validator, upstream=upstream,
                               auth={"Authorization": "Bearer " + create_access_token(1, "viewer")}, conf=conf)
 
 
@@ -111,6 +113,52 @@ def test_manifest_range_and_cookie(playback):
         assert sent["Authorization"] == "nas-auth-fixture" and sent["Cookie"] == "access=nas-cookie"
         assert sent["Range"] == "bytes=0-1023"
     playback.chain.get_stream_url.assert_not_called()
+
+
+@pytest.mark.parametrize("color_range,tonemap,available", [("SDR", False, True), ("PQ", False, False), ("PQ", True, True)])
+def test_web_manifest_uses_fn_tracks_and_source_duration(playback, monkeypatch, color_range, tonemap, available):
+    """
+    真实飞牛详情解析接入 Web 清单，按所选版本时长切片，HDR 仅在具备色调映射能力时提供转码。
+
+    :param playback: 离线飞牛会话
+    :param monkeypatch: 隔离本机转码能力探测
+    :param color_range: 视频动态范围
+    :param tonemap: 是否提供 HDR 色调映射能力
+    :param available: 是否应返回兼容播放清单
+    """
+    capabilities = {"libx264", "aac", "scale", "format"}
+    if tonemap:
+        capabilities.update({"zscale", "tonemap"})
+    monkeypatch.setattr(files, "conversion_capabilities", lambda: capabilities)
+    playback.api.item.return_value = fnapi.Item(guid="movie", type=fnapi.Type.MOVIE, title="电影")
+    stream_list = SimpleNamespace(success=True, data={
+        "files": [{"guid": "first", "can_play": True}, {"guid": "cut", "can_play": True}],
+        "video_streams": [
+            {"media_guid": "first", "codec_type": "video", "codec_name": "hevc", "duration": 600},
+            {"media_guid": "cut", "codec_type": "video", "codec_name": "hevc", "duration": 8.2,
+             "color_range_type": color_range, "width": 3840, "height": 2160},
+        ],
+    })
+    playback.api.request.side_effect = [stream_list, stream_list, SimpleNamespace(success=True, data={})]
+    playback.chain.item_detail.side_effect = lambda **kwargs: playback.server.get_item_detail(kwargs["item_id"])
+    response = playback.http.get(_PREFIX + "/stream-info", params={
+        **_QUERY, "web_playback": 1, "media_source_id": "cut",
+    })
+    assert response.status_code == 200
+    assert all(value not in response.text for value in ("nas.test", "nas-auth-fixture", "nas-cookie"))
+    info = response.json()["data"]
+    assert info["media_source_id"] == "cut" and "transcode" not in info["content_url"]
+    assert ("compatible_url" in info) is available
+    if available:
+        master = info["compatible_url"]
+        assert urlsplit(master).hostname == "testserver"
+        assert "media_source_id=cut" in master and "transcode=auto" in master
+        manifest = playback.http.get(master, headers=playback.auth)
+        assert manifest.status_code == 200 and manifest.headers["content-type"] == "application/vnd.apple.mpegurl"
+        playlist = urljoin(master, manifest.text.splitlines()[-1])
+        segments = playback.http.get(playlist, headers=playback.auth)
+        assert segments.status_code == 200 and "#EXTINF:2.200000," in segments.text
+    playback.upstream.get_stream.assert_not_called()
 
 
 def test_wrong_principal_or_source_rejected(playback):

@@ -3,12 +3,13 @@
 """
 
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import Mock
 
 import pytest
 
 from app.modules.trimemedia import api as fnapi
-from app.modules.trimemedia.trimemedia import TrimeMedia
+from app.modules.trimemedia.trimemedia import TrimeMedia, _fn_video_range, _frame_rate
 
 
 @pytest.fixture
@@ -288,3 +289,160 @@ def test_episode_without_title_falls_back_to_episode_number(server: TrimeMedia) 
     episodes = server.get_season_episodes("show", season_id="season-1")
     assert episodes is not None
     assert [item.title for item in episodes] == ["第 3 集"]
+
+
+def test_get_item_detail_parses_stream_tracks_for_web_transcode(server: TrimeMedia) -> None:
+    """
+    飞牛 stream/list 的 video/audio/subtitle_streams 按文件聚合为统一轨道，供 Web 转码与兼容播放判断。
+
+    :param server: 模拟飞牛客户端
+    """
+    server._api.item.return_value = fnapi.Item(guid="movie-1", type=fnapi.Type.MOVIE, title="测试电影")
+    server._api.request.return_value = SimpleNamespace(
+        success=True,
+        data={
+            "files": [
+                {"guid": "file-1", "can_play": True, "file_name": "Test.Movie.2160p.mp4", "size": 4096},
+            ],
+            "video_streams": [
+                {
+                    "media_guid": "file-1", "codec_name": "hevc", "codec_type": "video",
+                    "width": 3840, "height": 2160, "color_range_type": "SDR", "bps": 3000000,
+                    "duration": 6354, "wrapper": "MP4", "bit_depth": 8, "profile": "Main",
+                    "avg_frame_rate": "24 fps", "index": 0,
+                },
+            ],
+            "audio_streams": [
+                {
+                    "media_guid": "file-1", "codec_name": "aac", "codec_type": "audio",
+                    "channels": 2, "is_default": 1, "language": "und", "index": 1, "bps": 190000,
+                },
+            ],
+            "subtitle_streams": [],
+        },
+    )
+
+    detail = server.get_item_detail("movie-1")
+    assert detail is not None
+    assert detail.duration_ms == 6_354_000
+    assert len(detail.media_sources) == 1
+
+    source = detail.media_sources[0]
+    assert source.id == "file-1"
+    assert source.container == "mp4"
+    assert source.duration_ms == 6_354_000
+    assert source.bitrate == 3_000_000
+
+    video = next(stream for stream in source.streams if stream.type == "video")
+    assert video.codec == "hevc"
+    assert video.width == 3840 and video.height == 2160
+    assert video.video_range == "SDR"
+    assert video.bit_depth == 8
+    assert video.frame_rate == 24.0
+
+    audio = next(stream for stream in source.streams if stream.type == "audio")
+    assert audio.codec == "aac"
+    assert audio.channels == 2
+    assert audio.is_default is True
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, None), ("", None), ("25 fps", 25.0), ("24000/1001", 24000 / 1001),
+        (23.976, 23.976), ("invalid", None), ("1/0", None), ("1/no", None),
+        ("nan", None), ("inf", None), ("1/inf", None), (0, None), (-24, None),
+    ],
+)
+def test_frame_rate_rejects_invalid_values(value: object, expected: Optional[float]) -> None:
+    """
+    帧率支持小数、分数和单位文本，非法或非有限值不能进入 JSON 响应。
+
+    :param value: 飞牛返回的原始帧率
+    :param expected: 正的有限帧率；不可用时为空
+    """
+    assert _frame_rate(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("color_range", "dv_profile", "expected"),
+    [
+        ("sdr", None, "SDR"), ("pq", 0, "PQ"), ("HLG", 0, "HLG"),
+        ("HDR10+", 0, "HDR10+"), ("DOLBY_VISION", 0, "PQ"), (None, 8, "PQ"),
+        (None, 0, None), (None, float("nan"), None),
+    ],
+)
+def test_video_range_keeps_web_hdr_detection(
+    color_range: object, dv_profile: object, expected: Optional[str],
+) -> None:
+    """
+    动态范围映射符合 Web 转码的 HDR 判断，异常 DV 档位不会中断详情解析。
+
+    :param color_range: 飞牛动态范围
+    :param dv_profile: 飞牛 Dolby Vision 档位
+    :param expected: 转换器能够识别的动态范围
+    """
+    assert _fn_video_range(color_range, dv_profile) == expected
+
+
+@pytest.mark.parametrize("item_duration", [None, 7200])
+def test_get_item_detail_keeps_version_metadata_separate(server: TrimeMedia, item_duration: Optional[int]) -> None:
+    """
+    不同版本只关联各自轨道与时长；详情只在缺少条目时长时回填首版本时长。
+
+    :param server: 模拟飞牛客户端
+    :param item_duration: 条目原有时长，单位秒
+    """
+    server._api.item.return_value = fnapi.Item(
+        guid="movie-1", type=fnapi.Type.MOVIE, title="多版本电影", duration=item_duration,
+    )
+    server._api.request.return_value = SimpleNamespace(success=True, data={
+        "files": [
+            {"guid": "file-1", "name": "原画", "can_play": True},
+            {"guid": 2, "file_name": "compatible.mp4", "duration": 120, "file_size": 2048},
+            {"guid": "blocked", "can_play": False},
+            {"guid": "../invalid"}, None,
+        ],
+        "video_streams": [
+            {"media_guid": "file-1", "codec_type": "video", "codec_name": "hevc", "wrapper": "MKV",
+             "duration": 600, "r_frame_rate": "24000/1001", "dv_profile": 8},
+            {"media_guid": 2, "codec_type": "video", "codec_name": "h264", "color_range_type": "SDR"},
+            {"codec_type": "video"}, None,
+        ],
+        "audio_streams": [{"media_guid": 2, "codec_type": "audio", "codec_name": "AAC",
+                           "channel_layout": "stereo", "channels": 2, "is_default": "1"}],
+        "subtitle_streams": [{"media_guid": "file-1", "codec_type": "subtitle", "codec_name": "subrip",
+                              "language": "zho", "title": "简体中文", "is_default": "1", "is_forced": True}],
+    })
+    detail = server.get_item_detail("movie-1")
+    assert detail is not None
+    assert detail.duration_ms == (item_duration or 600) * 1000
+    original, compatible = detail.media_sources
+    assert original.id == "file-1" and original.container == "mkv" and original.duration_ms == 600_000
+    video, subtitle = original.streams
+    assert video.codec == "hevc" and video.video_range == "PQ" and video.frame_rate == 24000 / 1001
+    assert subtitle.type == "subtitle" and subtitle.language == "zho" and subtitle.title == "简体中文"
+    assert subtitle.is_default and subtitle.is_forced and not subtitle.is_external
+    assert compatible.id == "2" and compatible.container == "mp4" and compatible.duration_ms == 120_000
+    assert compatible.size == 2048 and compatible.bitrate is None
+    assert [stream.codec for stream in compatible.streams] == ["h264", "aac"]
+    assert compatible.streams[1].channel_layout == "stereo" and compatible.streams[1].is_default
+
+
+@pytest.mark.parametrize("tracks", [None, 1, "unavailable", {"media_guid": "file-1"}])
+def test_get_item_detail_handles_invalid_track_lists(server: TrimeMedia, tracks: object) -> None:
+    """
+    轨道集合缺失或结构异常时仍保留可播放文件及原有时长。
+
+    :param server: 模拟飞牛客户端
+    :param tracks: 非列表形式的上游轨道集合
+    """
+    server._api.item.return_value = fnapi.Item(guid="movie-1", type=fnapi.Type.MOVIE, title="电影", duration=120)
+    server._api.request.return_value = SimpleNamespace(success=True, data={
+        "files": [{"guid": "file-1", "file_name": "movie.mkv"}],
+        "video_streams": tracks, "audio_streams": tracks, "subtitle_streams": tracks,
+    })
+    detail = server.get_item_detail("movie-1")
+    assert detail is not None and detail.duration_ms == 120_000
+    assert len(detail.media_sources) == 1 and detail.media_sources[0].id == "file-1"
+    assert detail.media_sources[0].streams == []
