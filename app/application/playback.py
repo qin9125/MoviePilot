@@ -381,6 +381,9 @@ def resolve_server_sync_mode(
         return "session" if _is_ugreen_media_service_config(config) else "none"
     if normalized == "navidrome":
         return "scrobble"
+    if normalized == "trimemedia":
+        # 飞牛没有实时会话接口，只能通过播放记录接口写入观看进度。
+        return "userdata"
     return "none"
 
 
@@ -414,7 +417,7 @@ def list_user_mediaserver_bindings(
                 status = "invalid"
             else:
                 status = "unbound"
-        elif sync_mode in {"session", "scrobble"}:
+        elif sync_mode in {"session", "scrobble", "userdata"}:
             status = "builtin"
         else:
             status = "unsupported"

@@ -47,6 +47,24 @@ def _valid_stream_guid(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", value) is not None
 
 
+def _item_title(item: fnapi.Item) -> str:
+    """
+    条目显示标题；飞牛部分分集没有分集标题，按集号兜底避免整集被过滤掉。
+
+    :param item: 飞牛媒体条目
+    :return: 可用标题；无法确定时返回空字符串
+    """
+    title = (item.title or "").strip()
+    if title:
+        return title
+    if item.type == fnapi.Type.EPISODE and item.episode_number is not None:
+        return f"第 {int(item.episode_number)} 集"
+    if item.type == fnapi.Type.SEASON and item.season_number is not None:
+        season_number = int(item.season_number)
+        return f"第 {season_number} 季" if season_number > 0 else "特别篇"
+    return (item.original_title or item.tv_title or "").strip()
+
+
 def _select_stream_file(files: object, requested: Optional[str]) -> Optional[str]:
     """
     优先选择明确可播放的文件，旧版飞牛未返回可播标记时保留首个有效候选。
@@ -706,15 +724,25 @@ class TrimeMedia:
         :param item: 飞牛媒体条目
         :return: 标识及标题完整时返回浏览卡片
         """
-        if not item or not item.guid or not item.title:
+        if not item or not item.guid:
+            return None
+        title = _item_title(item)
+        if not title:
             return None
         item_type = "Series" if item.type == fnapi.Type.TV else (item.type.value if item.type else "Movie")
         is_tv = item.type in {fnapi.Type.TV, fnapi.Type.SEASON, fnapi.Type.EPISODE}
         date_str = item.air_date if item.type == fnapi.Type.TV else item.release_date
         year = date_str[:4] if date_str else None
+        # 列表接口给出 ts/watched，详情接口只给出 watched_ts/is_watched，两者都需要兼容。
+        position = item.ts if item.ts is not None else getattr(item, "watched_ts", None)
+        watched = item.watched if item.watched is not None else getattr(item, "is_watched", None)
         duration_ms = int(item.duration * 1000) if item.duration and item.duration > 0 else None
-        resume_ms = int(item.ts * 1000) if item.ts and item.ts > 0 else None
-        percentage = round(min(100.0, item.ts / item.duration * 100.0), 1) if item.duration and item.ts else None
+        resume_ms = int(position * 1000) if position and position > 0 else None
+        percentage = (
+            round(min(100.0, position / item.duration * 100.0), 1)
+            if item.duration and position
+            else None
+        )
         rating: Optional[float] = None
         if item.vote_average:
             try:
@@ -733,7 +761,7 @@ class TrimeMedia:
             server_type="trimemedia",
             item_type=item_type,
             media_type=MediaType.TV.value if is_tv else MediaType.MOVIE.value,
-            title=item.title,
+            title=title,
             original_title=item.original_title,
             subtitle=subtitle,
             overview=item.overview,
@@ -747,7 +775,7 @@ class TrimeMedia:
             series_name=item.tv_title,
             season_number=item.season_number,
             episode_number=item.episode_number,
-            played=bool(item.watched == 1) if item.watched is not None else None,
+            played=bool(watched == 1) if watched is not None else None,
             played_percentage=percentage,
             resume_position_ms=resume_ms,
             use_cookies=True,
@@ -1008,6 +1036,8 @@ class TrimeMedia:
             parent_id=raw.ancestor_guid or None,
             season_name=raw.parent_title if raw.type == fnapi.Type.EPISODE else None,
             media_sources=media_sources,
+            season_count=getattr(raw, "local_number_of_seasons", None) or getattr(raw, "number_of_seasons", None),
+            episode_count=getattr(raw, "local_number_of_episodes", None) or getattr(raw, "number_of_episodes", None),
             play_url=self.__build_play_url(host, raw) if host else None,
             can_play=can_play,
         )
@@ -1091,7 +1121,7 @@ class TrimeMedia:
                 _SchemaMediaServerPlayItem(
                     id=item.guid,
                     item_id=item.guid,
-                    title=item.title,
+                    title=_item_title(item),
                     subtitle=year,
                     year=year,
                     type=media_type,
@@ -1140,7 +1170,7 @@ class TrimeMedia:
             library=item.ancestor_guid,
             item_id=item.guid,
             item_type=item_type,
-            title=item.title,
+            title=_item_title(item),
             original_title=item.original_title,
             year=year,
             media_source=media_source,
@@ -1176,10 +1206,13 @@ class TrimeMedia:
         """
         assert self._api is not None
         if item.type == fnapi.Type.EPISODE:
-            title = item.tv_title
-            subtitle = f"S{item.season_number}:{item.episode_number} - {item.title}"
+            title = item.tv_title or _item_title(item)
+            episode_title = (item.title or "").strip()
+            subtitle = f"S{item.season_number}:{item.episode_number}"
+            if episode_title:
+                subtitle = f"{subtitle} - {episode_title}"
         else:
-            title = item.title
+            title = _item_title(item)
             subtitle = "电影" if item.type == fnapi.Type.MOVIE else "视频"
         types = (
             MediaType.MOVIE.value
@@ -1373,8 +1406,115 @@ class TrimeMedia:
             "media_source_id": guid,
             "stream_url": url,
             "stream_headers": headers,
-            "sync_mode": "none",
+            "sync_mode": "userdata",
         }
+
+    def report_progress(
+        self,
+        item_id: str,
+        *,
+        position_ms: int,
+        media_source_id: Optional[str] = None,
+        duration_ms: Optional[int] = None,
+        is_paused: bool = False,
+        state: str = "playing",
+        username: Optional[str] = None,
+        play_session_id: Optional[str] = None,
+        event_name: Optional[str] = None,
+        client_id: Optional[str] = None,
+        device_name: Optional[str] = None,
+        platform: Optional[str] = None,
+        app_version: Optional[str] = None,
+        play_method: str = "DirectPlay",
+        playback_time_ms: Optional[int] = None,
+        audio_stream_index: Optional[int] = None,
+        subtitle_stream_index: Optional[int] = None,
+        user_token: Optional[str] = None,
+        started_reported: bool = False,
+        allow_userdata_write: bool = True,
+        scrobbled: bool = False,
+    ) -> dict[str, Any]:
+        """
+        将客户端播放进度回传飞牛观看记录。
+
+        飞牛没有实时会话接口，只能通过播放记录接口写入进度；
+        播放结束且接近片尾时同时标记为已看。
+
+        :param item_id: 飞牛条目标识
+        :param position_ms: 当前播放位置（毫秒）
+        :param media_source_id: 当前播放的文件标识，飞牛写入进度时必填
+        :param duration_ms: 可选总时长（毫秒）
+        :param is_paused: 是否处于暂停状态
+        :param state: 播放事件：started / playing / paused / stopped
+        :param username: 宿主账号（不使用）
+        :param play_session_id: 宿主会话号（不使用）
+        :param event_name: 可选细分事件名（不使用）
+        :param client_id: 客户端标识（不使用）
+        :param device_name: 设备名（不使用）
+        :param platform: 平台（不使用）
+        :param app_version: 版本（不使用）
+        :param play_method: 播放方式（不使用）
+        :param playback_time_ms: 累计有效播放耗时（不使用）
+        :param audio_stream_index: 音轨序号（不使用）
+        :param subtitle_stream_index: 字幕序号（不使用）
+        :param user_token: 当前用户绑定令牌（不使用）
+        :param started_reported: 是否已上报起播（不使用）
+        :param allow_userdata_write: 本轮是否允许写入观看进度
+        :param scrobbled: 是否已提交完播记录（不使用）
+        :return: 结构化同步回执
+        """
+        _ = (
+            is_paused,
+            username,
+            play_session_id,
+            event_name,
+            client_id,
+            device_name,
+            platform,
+            app_version,
+            play_method,
+            playback_time_ms,
+            audio_stream_index,
+            subtitle_stream_index,
+            user_token,
+            started_reported,
+            scrobbled,
+        )
+        result: dict[str, Any] = {
+            "reported": False,
+            "mode": "userdata",
+            "started_sent": False,
+            "userdata_written": False,
+            "needs_account_bind": False,
+        }
+        if not self.is_authenticated() or not self._api or not _valid_stream_guid(item_id):
+            result["mode"] = "unsupported"
+            return result
+        if not allow_userdata_write and state == "playing":
+            # 节流窗口内不重复写进度，但仍视为已同步，避免客户端误报失败。
+            result["reported"] = True
+            return result
+        position_sec = max(0, int(position_ms // 1000))
+        if position_sec <= 0:
+            # 起播零点不能覆盖原有断点。
+            result["reported"] = True
+            return result
+        duration_sec = int(duration_ms // 1000) if duration_ms and duration_ms > 0 else None
+        media_guid = str(media_source_id) if _valid_stream_guid(media_source_id) else ""
+        if not media_guid:
+            result["mode"] = "unsupported"
+            return result
+        recorded = self._api.play_record(
+            item_id,
+            media_guid=media_guid,
+            ts=position_sec,
+            duration=duration_sec,
+        )
+        result["reported"] = recorded
+        result["userdata_written"] = recorded
+        if recorded and state == "stopped" and duration_sec and position_sec / duration_sec >= 0.9:
+            result["scrobbled"] = bool(self._api.set_watched(item_id, True))
+        return result
 
     def get_play_url(self, item_id: str) -> Optional[str]:
         """

@@ -94,7 +94,7 @@ def test_manifest_range_and_cookie(playback):
     assert all(value not in response.text for value in ("nas.test", "nas-auth-fixture", "nas-cookie"))
     manifest = response.json()["data"]
     assert manifest["play_session_id"] and manifest["media_source_id"] == "cut"
-    assert manifest["progress_sync_mode"] == "none"
+    assert manifest["progress_sync_mode"] == "userdata"
     url = manifest["content_url"]
     headers = {**playback.auth, "Range": "bytes=0-1023"}
     media = playback.http.get(url, headers=headers)

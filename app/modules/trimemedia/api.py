@@ -679,6 +679,52 @@ class Api:
             return [self.__build_item(info) for info in res.data]
         return None
 
+    def play_record(
+        self,
+        item_guid: str,
+        media_guid: str,
+        ts: int,
+        duration: Optional[int] = None,
+    ) -> bool:
+        """
+        写入飞牛观看记录与播放进度。
+
+        :param item_guid: 媒体条目标识
+        :param media_guid: 当前播放的文件标识；飞牛要求必填
+        :param ts: 当前播放位置，单位秒
+        :param duration: 可选总时长，单位秒
+        :return: 服务端确认记录时返回 True
+        """
+        if not item_guid or not media_guid or ts < 0:
+            return False
+        payload: dict[str, object] = {
+            "item_guid": item_guid,
+            "media_guid": media_guid,
+            "ts": int(ts),
+        }
+        if duration and duration > 0:
+            payload["duration"] = int(duration)
+        res = self.request("/play/record", data=payload, suppress_log=True)
+        return bool(res and res.success)
+
+    def set_watched(self, item_guid: str, watched: bool) -> bool:
+        """
+        修改飞牛条目的已看状态。
+
+        :param item_guid: 媒体条目标识
+        :param watched: True 标记已看，False 取消已看
+        :return: 服务端确认写入时返回 True
+        """
+        if not item_guid:
+            return False
+        res = self.request(
+            "/item/watched",
+            method="post" if watched else "delete",
+            data={"item_guid": item_guid},
+            suppress_log=True,
+        )
+        return bool(res and res.success)
+
     def __get_authx(self, api_path: str, body: Optional[str]) -> str:
         """
         按飞牛客户端协议计算单次请求的 authx 签名。

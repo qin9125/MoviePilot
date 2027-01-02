@@ -122,7 +122,7 @@ def test_stream_session_uses_only_internal_origin(server: TrimeMedia) -> None:
         "media_source_id": "file-3",
         "stream_url": "https://nas.test:5666/v/api/v1/media/range/file-3",
         "stream_headers": {"Authorization": "test-auth", "Cookie": "access=fixture"},
-        "sync_mode": "none",
+        "sync_mode": "userdata",
     }
     server._api.request.assert_called_with(
         "/stream", method="post", suppress_log=True,
@@ -219,3 +219,72 @@ def test_get_item_detail_populates_media_sources_and_handles_missing_stream_list
     fallback_detail = server.get_item_detail("movie-1")
     assert fallback_detail is not None and fallback_detail.can_play is True
     assert fallback_detail.media_sources == []
+
+
+def test_report_progress_uses_play_record(server: TrimeMedia) -> None:
+    """
+    进度回传写入飞牛观看记录，并在接近片尾停止时标记已看。
+
+    :param server: 模拟飞牛客户端
+    """
+    server._api.play_record.return_value = True
+    server._api.set_watched.return_value = True
+
+    playing = server.report_progress(
+        "episode-1",
+        position_ms=60_000,
+        media_source_id="file-1",
+        duration_ms=120_000,
+        state="playing",
+    )
+    assert playing["reported"] is True
+    assert playing["mode"] == "userdata"
+    server._api.play_record.assert_called_with(
+        "episode-1", media_guid="file-1", ts=60, duration=120
+    )
+    server._api.set_watched.assert_not_called()
+
+    stopped = server.report_progress(
+        "episode-1",
+        position_ms=115_000,
+        media_source_id="file-1",
+        duration_ms=120_000,
+        state="stopped",
+    )
+    assert stopped["reported"] is True
+    server._api.set_watched.assert_called_once_with("episode-1", True)
+
+
+def test_report_progress_skips_zero_position_and_unsupported(
+    server: TrimeMedia,
+) -> None:
+    """
+    起播零点不能覆盖断点；缺少播放文件或非法条目标识时回执不支持。
+
+    :param server: 模拟飞牛客户端
+    """
+    started = server.report_progress("episode-1", position_ms=0, media_source_id="file-1")
+    assert started["reported"] is True
+    server._api.play_record.assert_not_called()
+
+    missing_file = server.report_progress("episode-1", position_ms=5_000, media_source_id=None)
+    assert missing_file["reported"] is False
+    assert missing_file["mode"] == "unsupported"
+
+    invalid_item = server.report_progress("../episode", position_ms=5_000, media_source_id="file-1")
+    assert invalid_item["reported"] is False
+
+
+def test_episode_without_title_falls_back_to_episode_number(server: TrimeMedia) -> None:
+    """
+    飞牛部分分集没有标题，仍要能出现在选集里，标题以集号兜底。
+
+    :param server: 模拟飞牛客户端
+    """
+    episode = fnapi.Item(
+        guid="episode-1", type=fnapi.Type.EPISODE, title="", season_number=1, episode_number=3
+    )
+    server._api.episode_list.return_value = [episode]
+    episodes = server.get_season_episodes("show", season_id="season-1")
+    assert episodes is not None
+    assert [item.title for item in episodes] == ["第 3 集"]
