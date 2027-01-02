@@ -191,6 +191,8 @@ class MediaServerChain(ChainBase, ConfigReloadMixin):
         if item.thumb:
             item.thumb = self._sign_image_url(item.thumb)
         if isinstance(item, MediaServerItemDetail):
+            if item.logo:
+                item.logo = self._sign_image_url(item.logo)
             for person in item.people:
                 if person.image:
                     person.image = self._sign_image_url(person.image)

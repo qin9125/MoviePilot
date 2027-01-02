@@ -465,6 +465,25 @@ def _resolve_images(cfg: EmbyBrowseConfig, raw: Mapping[str, Any]) -> tuple[Opti
     return primary_url or thumb_url, backdrop_url, thumb_url or backdrop_url
 
 
+def _logo_url(cfg: EmbyBrowseConfig, raw: Mapping[str, Any]) -> Optional[str]:
+    """
+    解析条目的片名 Logo 地址；季和单集自身没有 Logo 时使用服务端给出的上级条目 Logo。
+
+    :param cfg: Emby 系协议配置
+    :param raw: 服务端原始条目字典
+    :return: Logo 图片地址，服务端未提供时返回 None
+    """
+    raw_tags = raw.get("ImageTags")
+    logo_tag = raw_tags.get("Logo") if isinstance(raw_tags, Mapping) else None
+    if logo_tag:
+        return _image_url(cfg, str(raw.get("Id") or ""), "Logo", str(logo_tag), max_width=800)
+    parent_id = raw.get("ParentLogoItemId")
+    parent_tag = raw.get("ParentLogoImageTag")
+    if parent_id and parent_tag:
+        return _image_url(cfg, str(parent_id), "Logo", str(parent_tag), max_width=800)
+    return None
+
+
 def _media_type_for_item(item_type: str) -> str:
     """
     将 Emby 条目维度映射到 MoviePilot 业务媒体类型。
@@ -1258,6 +1277,7 @@ def emby_item_detail(cfg: EmbyBrowseConfig, item_id: str) -> Optional[MediaServe
     )
     return MediaServerItemDetail(
         **base.model_dump(),
+        logo=_logo_url(cfg, raw),
         tagline=str(taglines[0]) if taglines else None,
         official_rating=raw.get("OfficialRating"),
         genres=[str(g) for g in (raw.get("Genres") or []) if g],

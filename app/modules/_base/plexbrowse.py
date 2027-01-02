@@ -64,6 +64,21 @@ def _plex_image_url(host: str, token: str, path: Optional[str]) -> Optional[str]
     return UrlUtils.combine_url(host=host, path=str(path), query={"X-Plex-Token": token})
 
 
+def _plex_logo_url(host: str, token: str, item: Any) -> Optional[str]:
+    """
+    从 Plex 条目的图片列表中取出片名 Logo（clearLogo）地址。
+
+    :param host: Plex 服务根地址
+    :param token: Plex 访问令牌
+    :param item: Plex SDK 条目对象
+    :return: Logo 图片地址，条目没有 clearLogo 时返回 None
+    """
+    for image in getattr(item, "images", None) or []:
+        if getattr(image, "type", None) == "clearLogo":
+            return _plex_image_url(host, token, getattr(image, "url", None))
+    return None
+
+
 def _plex_media_type(plex_type: str) -> str:
     """
     将 Plex 原始类型映射为 MoviePilot 业务媒体类型。
@@ -496,6 +511,7 @@ def plex_item_detail(
     studio = getattr(item, "studio", None)
     return MediaServerItemDetail(
         **base.model_dump(),
+        logo=_plex_logo_url(host, token, item),
         tagline=getattr(item, "tagline", None),
         official_rating=getattr(item, "contentRating", None),
         genres=genres,

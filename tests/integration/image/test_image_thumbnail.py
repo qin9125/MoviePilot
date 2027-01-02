@@ -13,7 +13,7 @@ from app.api.endpoints import system
 from app.application.image import ImageHelper
 
 
-@pytest.mark.parametrize("path", ["/Items/1/Images/Primary", "/emby/Items/abc/Images/Backdrop/0", "/jellyfin/items/1/images/Thumb"])
+@pytest.mark.parametrize("path", ["/Items/1/Images/Primary", "/emby/Items/abc/Images/Backdrop/0", "/jellyfin/items/1/images/Thumb", "/Items/1/Images/Logo"])
 def test_thumbnail_url_keeps_identity_and_auth_parameters(path: str) -> None:
     """
     海报与背景图仅改变缩略参数，保留媒体条目、标签与鉴权字段。

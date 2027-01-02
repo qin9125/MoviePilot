@@ -817,6 +817,58 @@ def test_emby_detail_parts_sanitize_remote_paths(path: str, expected: Any) -> No
     assert detail.parts[1].path == expected
 
 
+@pytest.mark.parametrize(
+    ("images", "expected"),
+    [
+        ({"ImageTags": {"Logo": "l1"}}, "http://emby.test/Items/ep-1/Images/Logo?tag=l1&maxWidth=800&api_key=test-key"),
+        (
+            {"ImageTags": {"Logo": "l1"}, "ParentLogoItemId": "series-1", "ParentLogoImageTag": "sl-1"},
+            "http://emby.test/Items/ep-1/Images/Logo?tag=l1&maxWidth=800&api_key=test-key",
+        ),
+        (
+            {"ImageTags": {"Primary": "p1"}, "ParentLogoItemId": "series-1", "ParentLogoImageTag": "sl-1"},
+            "http://emby.test/Items/series-1/Images/Logo?tag=sl-1&maxWidth=800&api_key=test-key",
+        ),
+        ({"ImageTags": {"Primary": "p1"}}, None),
+        ({}, None),
+    ],
+)
+def test_emby_detail_uses_own_logo_before_parent_logo(images: dict[str, Any], expected: Any) -> None:
+    """验证 Emby 系详情优先返回条目自身 Logo，其次为上级条目 Logo，都没有时为空。"""
+    http = Mock()
+    http.get_res.return_value = _mock_response({"Id": "ep-1", "Name": "第一集", "Type": "Episode", **images})
+
+    detail = emby_item_detail(_emby_config(http), "ep-1")
+
+    assert detail is not None
+    assert detail.logo == expected
+
+
+@pytest.mark.parametrize(
+    ("images", "expected"),
+    [
+        (
+            [
+                SimpleNamespace(type="coverPoster", url="/library/metadata/101/thumb/1"),
+                SimpleNamespace(type="clearLogo", url="/library/metadata/101/clearLogo/2"),
+            ],
+            "http://plex.test/library/metadata/101/clearLogo/2?X-Plex-Token=tok",
+        ),
+        ([SimpleNamespace(type="background", url="/library/metadata/101/art/1")], None),
+        ([], None),
+    ],
+)
+def test_plex_detail_uses_clear_logo(images: list[Any], expected: Any) -> None:
+    """验证 Plex 详情只把 clearLogo 图片作为片名 Logo 返回。"""
+    movie = SimpleNamespace(ratingKey=101, key="/library/metadata/101", type="movie", title="黑客帝国", images=images)
+    plex = SimpleNamespace(fetchItem=Mock(return_value=movie))
+
+    detail = plex_item_detail(plex, "http://plex.test", "tok", "101")
+
+    assert detail is not None
+    assert detail.logo == expected
+
+
 def test_plex_browse_detail_seasons_episodes_and_progress() -> None:
     """
     验证 Plex 浏览、筛选、详情轨道解析、三层剧集、字幕流及进度回传。
@@ -912,6 +964,7 @@ def test_chain_signs_browse_and_detail_images(monkeypatch: pytest.MonkeyPatch) -
         poster="http://img/p",
         backdrop="http://img/b",
         thumb="http://img/t",
+        logo="http://img/l",
         people=[MediaServerPerson(name="演员", image="http://img/a")],
     )
     page = MediaServerBrowsePage(
@@ -928,6 +981,7 @@ def test_chain_signs_browse_and_detail_images(monkeypatch: pytest.MonkeyPatch) -
     signed_detail = chain.item_detail(server="Emby", item_id="1")
     assert signed_detail is not None
     assert signed_detail.backdrop == "signed:http://img/b"
+    assert signed_detail.logo == "signed:http://img/l"
     assert signed_detail.people[0].image == "signed:http://img/a"
 
 

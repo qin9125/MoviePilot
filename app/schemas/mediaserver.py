@@ -690,6 +690,7 @@ class MediaServerItemDetail(MediaServerBrowseItem):
     媒体服务器单个条目（电影、剧集、季、集、音乐）的完整详情。
     """
 
+    logo: Optional[str] = Field(default=None, description="媒体服务器自身的透明片名 Logo 图片地址，未提供时为 None")
     artist: Optional[str] = Field(default=None, description="音乐表演者或专辑艺人")
     album: Optional[str] = Field(default=None, description="曲目所属专辑")
     disc_number: Optional[int] = Field(default=None, description="所属碟号")

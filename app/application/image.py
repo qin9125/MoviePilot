@@ -922,7 +922,7 @@ class ImageHelper(metaclass=Singleton):
         """
         parts = urlsplit(url)
         if (max_width is None and quality is None) or not re.search(
-            r"/Items/[^/]+/Images/(?:Primary|Backdrop|Thumb)(?:/\d+)?$", parts.path, re.IGNORECASE
+            r"/Items/[^/]+/Images/(?:Primary|Backdrop|Thumb|Logo)(?:/\d+)?$", parts.path, re.IGNORECASE
         ):
             return url
         params = parse_qsl(parts.query, keep_blank_values=True)
