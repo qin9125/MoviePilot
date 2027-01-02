@@ -450,6 +450,13 @@ def _manifest_playback(
             selected = state.media_source_id
         elif source_id or (not path and not strm_url):
             raise HTTPException(502, "飞牛未返回可用的播放文件或会话")
+    elif not selected and session_id:
+        # 详情未提供多版本列表但上游播放会话返回了规范版本标识（如绿联等）时同步给兼容转码校验。
+        state = get_playback_session_registry().get_for_stream(
+            session_id, user_id=user.sub, server=server, item_id=item.item_id or item_id
+        )
+        if state and state.media_source_id:
+            selected = state.media_source_id
     return session_id, server_type, sync, selected
 
 
@@ -759,9 +766,19 @@ class _ConfiguredStream:
         detail: Optional[_SchemaMediaServerItemDetail] = None
         item_path_is_strm = bool(item.path and item.path.strip().casefold().endswith(".strm"))
         if server_name and (not is_audio or item_path_is_strm):
-            raw_detail = MediaServerChain().item_detail(
-                server=server_name, item_id=item.item_id or itemid, username=userinfo.username
+            credential = (
+                get_user_mediaserver_credential(userinfo.username, server_name)
+                if userinfo.username
+                else None
             )
+            detail_kwargs: dict[str, Any] = {
+                "server": server_name,
+                "item_id": item.item_id or itemid,
+                "username": userinfo.username,
+            }
+            if credential and credential.token:
+                detail_kwargs["user_token"] = credential.token
+            raw_detail = MediaServerChain().item_detail(**detail_kwargs)
             detail = raw_detail if isinstance(raw_detail, _SchemaMediaServerItemDetail) else None
         strm_url = _resolve_manifest_strm_url(item, path, detail, media_source_id=media_source_id)
         resolved_source_id = media_source_id or (
@@ -3034,4 +3051,9 @@ def clients(
     :return: 已启用媒体服务器的名称和类型列表
     """
     with media_library_scope(member=_):
-        return [{"name": conf.name, "type": conf.type} for conf in get_mediaserver_configs()]
+        allow_music = music_enabled()
+        return [
+            {"name": conf.name, "type": conf.type}
+            for conf in get_mediaserver_configs()
+            if allow_music or (conf.type or "").strip().casefold() != "navidrome"
+        ]

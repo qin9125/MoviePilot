@@ -1779,6 +1779,7 @@ class Emby:
                             title=title,
                             subtitle=subtitle,
                             type=item_type,
+                            item_type="Movie" if item.get("Type") == "Movie" else "Episode",
                             image=image,
                             link=link,
                             percent=item.get("UserData", {}).get("PlayedPercentage"),

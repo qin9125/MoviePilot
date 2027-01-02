@@ -1945,12 +1945,15 @@ class Plex:
             else:
                 link = None
             image = item.artUrl if options.includes(MediaServerField.IMAGES) else None
+            rating_key = getattr(item, "ratingKey", None)
             ret_resume.append(
                 _SchemaMediaServerPlayItem(
                     id=item.key,
+                    item_id=str(rating_key) if rating_key is not None else item.key,
                     title=title,
                     subtitle=subtitle,
                     type=item_type,
+                    item_type="Movie" if item.TYPE == "movie" else "Episode",
                     image=image,
                     link=link,
                     percent=item.viewOffset / item.duration * 100 if item.viewOffset and item.duration else 0,

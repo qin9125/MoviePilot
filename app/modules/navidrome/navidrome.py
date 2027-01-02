@@ -441,12 +441,39 @@ class Navidrome:
         limit: int = 30,
         username: Optional[str] = None,
     ) -> Optional[_SchemaMediaServerBrowsePage]:
-        """分页浏览 Navidrome 音乐库（支持专辑列表、风格/年份筛选与关键词搜索）。"""
-        _ = library_id, parent_id, item_type, played_filter, sort_order, username
+        """分页浏览 Navidrome 音乐库（支持专辑列表、专辑曲目下钻、风格/年份筛选与关键词搜索）。"""
+        _ = library_id, played_filter, sort_order, username
         if not self.user:
             return None
         safe_start = max(0, int(start_index))
         safe_limit = max(1, min(int(limit), 100))
+        if parent_id:
+            songs = self.get_season_episodes(str(parent_id))
+            if songs is None:
+                return None
+            if item_type:
+                wanted = {part.strip().casefold() for part in item_type.split(",") if part.strip()}
+                songs = [
+                    song for song in songs
+                    if not wanted.isdisjoint((song.item_type.casefold(), (song.media_type or "").casefold()))
+                ]
+            if keyword and keyword.strip():
+                needle = keyword.strip().casefold()
+                songs = [
+                    song for song in songs
+                    if needle in (song.title or "").casefold() or needle in (song.subtitle or "").casefold()
+                ]
+            total = len(songs)
+            page_items = songs[safe_start : safe_start + safe_limit]
+            next_start = safe_start + len(page_items)
+            return _SchemaMediaServerBrowsePage(
+                items=page_items,
+                total_count=total,
+                start_index=safe_start,
+                limit=safe_limit,
+                has_more=next_start < total,
+                next_start_index=next_start if next_start < total else None,
+            )
         if keyword and keyword.strip():
             payload = self._call(
                 "search3", query=keyword.strip(), artistCount=0, albumCount=safe_limit, songCount=safe_limit

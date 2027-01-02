@@ -470,8 +470,27 @@ class Vyo:
         safe_limit = max(1, min(int(limit), self.PAGE_LIMIT))
         page = (safe_start // safe_limit) + 1
         sort_map = {"date_created": "added", "premiere_date": "year", "rating": "rating", "name": "title"}
-        kinds = {"movie": "Movie", "series": "Series", "电影": "Movie", "电视剧": "Series"}.get(
-            str(item_type or "").casefold(), "Movie,Series"
+        type_map = {
+            "movie": "Movie",
+            "series": "Series",
+            "season": "Season",
+            "episode": "Episode",
+            "电影": "Movie",
+            "电视剧": "Series",
+        }
+        default_kinds = "Season,Episode,Movie,Series" if parent_id else "Movie,Series"
+        kinds = type_map.get(str(item_type or "").strip().casefold(), default_kinds)
+        sort_text = (sort_by or "").strip()
+        has_explicit_sort = bool(sort_text)
+        query_sort_by = (
+            sort_map.get(sort_text.casefold(), "added")
+            if sort_text
+            else ("" if parent_id else "added")
+        )
+        query_sort_order = (
+            (sort_order or ("asc" if sort_text.casefold() == "name" else "desc")).casefold()
+            if sort_text or not parent_id
+            else (sort_order.casefold() if sort_order else "")
         )
         result = self.__query_items(
             library_id="" if parent_id else (library_id or ""),
@@ -479,21 +498,32 @@ class Vyo:
             keyword=keyword.strip() if keyword and keyword.strip() else "",
             kinds=kinds,
             filter_by=played_filter or "",
-            sort_by=sort_map.get((sort_by or "date_created").casefold(), "added"),
-            sort_order=(sort_order or "desc").casefold(),
+            sort_by=query_sort_by,
+            sort_order=query_sort_order,
             page=page,
             page_size=safe_limit,
         )
         if result is None:
             return None
         items = [built for row in (result.get("items") or []) if isinstance(row, dict) and (built := self._build_browse_item(row))]
+        if parent_id and not has_explicit_sort and items and all(item.item_type in {"Season", "Episode"} for item in items):
+            items.sort(
+                key=lambda item: (
+                    item.season_number is None,
+                    item.season_number or 0,
+                    item.episode_number is None,
+                    item.episode_number or 0,
+                )
+            )
         total = int(result.get("total") or (safe_start + len(items)))
+        next_start = safe_start + len(items)
         return _SchemaMediaServerBrowsePage(
             items=items,
             total_count=total,
             start_index=safe_start,
             limit=safe_limit,
-            has_more=(safe_start + len(items)) < total,
+            has_more=next_start < total,
+            next_start_index=next_start if next_start < total else None,
         )
 
     def get_filter_options(

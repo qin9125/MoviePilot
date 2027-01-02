@@ -1495,9 +1495,11 @@ class ZSpace:
                             image = self.__get_local_image_by_id(item.get("SeriesId"))
                     ret_resume.append(_SchemaMediaServerPlayItem(
                         id=item.get("Id"),
+                        item_id=item.get("Id"),
                         title=title,
                         subtitle=subtitle,
                         type=item_type,
+                        item_type="Movie" if item.get("Type") == "Movie" else "Episode",
                         image=image,
                         link=link,
                         percent=item.get("UserData", {}).get("PlayedPercentage"),

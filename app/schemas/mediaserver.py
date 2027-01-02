@@ -972,6 +972,17 @@ class MediaServerPlayItem(BaseModel):
     use_cookies: Optional[bool] = Field(default=None, description="飞牛的图片需要Cookies")
     favorite: Optional[bool] = Field(default=None, description="当前 MoviePilot 用户是否已收藏该条目")
 
+    @model_validator(mode="after")
+    def _sync_item_id(self) -> "MediaServerPlayItem":
+        """
+        当上游适配器仅填充 id 而未单独提供 item_id 时自动回填，确保继续观看与列表点击一致。
+
+        :return: 归一化后的播放条目模型
+        """
+        if self.item_id is None and self.id is not None:
+            self.item_id = self.id
+        return self
+
 
 # 跨端持久化的本地库服务器名，不用于识别外部服务器的品牌。
 LOCAL_MEDIA_SERVER = "MoviePilot Local"

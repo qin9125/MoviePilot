@@ -658,3 +658,30 @@ def test_emby_strm_item_exposes_direct_strm_url_without_server_key(
     assert manifest["strm_url"] == "https://cdn.example.test/d/115/Show%20S01E01.mkv?sign=abc"
     assert "secret-emby-key" not in manifest_response.text
     assert "/media/tv/Show" not in manifest_response.text
+
+
+def test_web_hls_syncs_session_source_id_when_detail_has_no_media_sources(playback_client, monkeypatch) -> None:
+    """
+    详情未提供 media_sources 但上游播放会话返回规范 media_source_id 时，仍为 Web 签发兼容转码地址。
+    """
+    client, chain, _ = playback_client
+    registry = PlaybackSessionRegistry()
+    monkeypatch.setattr(mediaserver, "get_playback_session_registry", lambda: registry)
+    monkeypatch.setattr(files, "conversion_capabilities", lambda: {"libx264", "aac", "scale", "format"})
+    chain.item_detail.return_value = MediaServerItemDetail(
+        item_id="episode-1", title="剧集", duration_ms=120000, media_sources=[], can_play=True
+    )
+    chain.prepare_playback_session.return_value = {
+        "play_session_id": "ugreen-sess-1",
+        "media_source_id": "ugreen-src-1",
+        "stream_headers": {},
+        "sync_mode": "userdata",
+    }
+
+    info = client.get(
+        "/api/v1/mediaserver/stream-info",
+        params={"server": "Emby-客厅", "itemid": "episode-1", "web_playback": 1},
+    ).json()["data"]
+    assert info["media_source_id"] == "ugreen-src-1"
+    assert "compatible_url" in info
+    assert "media_source_id=ugreen-src-1" in info["compatible_url"]

@@ -991,9 +991,11 @@ class Ugreen:
 
         return _SchemaMediaServerPlayItem(
             id=str(item_id),
+            item_id=str(item_id),
             title=video_info.get("name"),
             subtitle=subtitle,
             type=media_type,
+            item_type="Episode" if video_info.get("type") == 2 else "Movie",
             image=image,
             link=self.__build_play_url(item_id, video_info.get("type"), video_info.get("media_lib_set_id")),
             percent=max(0.0, min(100.0, progress * 100.0)),
@@ -2128,6 +2130,31 @@ class Ugreen:
             return None
         safe_start = max(0, int(start_index))
         safe_limit = max(1, min(int(limit), 100))
+        if parent_id:
+            parent_str = str(parent_id)
+            if ":season:" in parent_str:
+                series_id, _, season_raw = parent_str.partition(":season:")
+                rows = (
+                    self.get_season_episodes(
+                        series_id,
+                        season_id=parent_str,
+                        season=int(season_raw) if season_raw.isdigit() else None,
+                    )
+                    or []
+                )
+            else:
+                rows = self.get_seasons(parent_str) or []
+            total = len(rows)
+            page_rows = rows[safe_start : safe_start + safe_limit]
+            next_start = safe_start + len(page_rows)
+            return _SchemaMediaServerBrowsePage(
+                items=page_rows,
+                total_count=total,
+                start_index=safe_start,
+                limit=safe_limit,
+                has_more=next_start < total,
+                next_start_index=next_start if next_start < total else None,
+            )
         page_num = (safe_start // safe_limit) + 1
         classification = -103 if (item_type or "").casefold() in {"series", "tv", "电视剧"} else -102
         data = (

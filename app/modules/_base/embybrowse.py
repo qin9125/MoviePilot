@@ -862,10 +862,26 @@ def _browse_query_params(
     :param default_types: 未指定 item_type 时使用的上游类型列表；空值回退到 Emby 系通用默认
     :return: 上游用户条目接口的查询参数
     """
-    fallback_types = default_types or ("Movie,Series,MusicAlbum,BoxSet,Episode" if parent_id else "Movie,Series,MusicAlbum,BoxSet")
+    if parent_id:
+        base_types = [
+            part.strip()
+            for part in (default_types or "Movie,Series,MusicAlbum,BoxSet").split(",")
+            if part.strip()
+        ]
+        for child_type in ("Season", "Episode", "Audio"):
+            if child_type not in base_types:
+                base_types.append(child_type)
+        fallback_types = ",".join(base_types)
+    else:
+        fallback_types = default_types or "Movie,Series,MusicAlbum,BoxSet"
     resolved_types = _ITEM_TYPE_MAP.get(str(item_type or "").strip().casefold()) or item_type or fallback_types
-    sort_key = (sort_by or "date_created").strip().casefold()
-    default_order = "asc" if sort_key == "name" else "desc"
+    if parent_id and not (sort_by and sort_by.strip()):
+        upstream_sort = "ParentIndexNumber,IndexNumber,SortName"
+        default_order = "asc"
+    else:
+        sort_key = (sort_by or "date_created").strip().casefold()
+        upstream_sort = _SORT_BY_MAP.get(sort_key, _SORT_BY_MAP["date_created"])
+        default_order = "asc" if sort_key == "name" else "desc"
     filters = "IsPlayed" if played_filter == "played" else "IsUnplayed" if played_filter == "unplayed" else None
     return {
         "ParentId": parent_id or library_id,
@@ -875,7 +891,7 @@ def _browse_query_params(
         "Years": str(year) if year else None,
         "Filters": filters,
         "SearchTerm": keyword.strip() if keyword else None,
-        "SortBy": _SORT_BY_MAP.get(sort_key, _SORT_BY_MAP["date_created"]),
+        "SortBy": upstream_sort,
         "SortOrder": "Ascending" if (sort_order or default_order).casefold() == "asc" else "Descending",
     }
 
@@ -943,6 +959,8 @@ def _sort_local_emby_items(
     raw_items: Sequence[Mapping[str, Any]],
     sort_by: Optional[str],
     sort_order: Optional[str],
+    *,
+    parent_id: Optional[str] = None,
 ) -> list[Mapping[str, Any]]:
     """
     按规范化排序键与方向对原始条目做本地排序。
@@ -950,8 +968,22 @@ def _sort_local_emby_items(
     :param raw_items: 服务端返回的原始条目列表
     :param sort_by: 规范化排序键
     :param sort_order: 排序方向：asc / desc
+    :param parent_id: 可选父条目标识；存在且未指定排序键时按季集/曲目自然顺序升序排列
     :return: 排序后的副本列表；缺失排序值的条目排在有值条目之后
     """
+    if parent_id and not (sort_by and sort_by.strip()):
+        reverse = (sort_order or "asc").strip().casefold() == "desc"
+        return sorted(
+            raw_items,
+            key=lambda raw: (
+                raw.get("ParentIndexNumber") is None,
+                raw.get("ParentIndexNumber") or 0,
+                raw.get("IndexNumber") is None,
+                raw.get("IndexNumber") or 0,
+                str(raw.get("SortName") or raw.get("Name") or "").casefold(),
+            ),
+            reverse=reverse,
+        )
     sort_key = (sort_by or "date_created").strip().casefold()
     if sort_key == "random":
         shuffled = list(raw_items)
@@ -1028,7 +1060,7 @@ def emby_browse_items(
         except Exception as err:
             logger.error(f"浏览 {cfg.server_type} 媒体库失败：{err}")
             return None
-        sorted_raw = _sort_local_emby_items(all_raw, sort_by, sort_order)
+        sorted_raw = _sort_local_emby_items(all_raw, sort_by, sort_order, parent_id=parent_id)
         total = len(sorted_raw)
         page_raw = sorted_raw[safe_start:safe_start + safe_limit]
         items = [built for raw in page_raw if isinstance(raw, Mapping) and (built := _build_browse_item(cfg, raw))]

@@ -188,3 +188,34 @@ def test_session_rejected_on_login_change_or_post_failure(server: TrimeMedia) ->
 
     server._api.request.side_effect = rotate_login
     assert server.prepare_playback_session("movie") is None
+
+
+def test_get_item_detail_populates_media_sources_and_handles_missing_stream_list(server: TrimeMedia) -> None:
+    """
+    飞牛可播放条目详情会尽最大努力回填流文件版本列表，接口不可用时仍保留 can_play 并优雅降级为空列表。
+
+    :param server: 模拟飞牛客户端
+    """
+    server._api.item.return_value = fnapi.Item(
+        guid="movie-1", type=fnapi.Type.MOVIE, title="测试电影", duration=7200
+    )
+    server._api.request.return_value = SimpleNamespace(
+        success=True,
+        data={
+            "files": [
+                {"guid": "blocked", "can_play": False, "path": "/media/blocked.mkv"},
+                {"guid": "file-1", "can_play": True, "path": "/media/Test.Movie.2160p.mkv", "size": 4096},
+            ]
+        },
+    )
+    detail = server.get_item_detail("movie-1")
+    assert detail is not None and detail.can_play is True
+    assert len(detail.media_sources) == 1
+    assert detail.media_sources[0].id == "file-1"
+    assert detail.media_sources[0].container == "mkv"
+    assert detail.media_sources[0].name == "Test.Movie.2160p.mkv"
+
+    server._api.request.side_effect = RuntimeError("stream list unavailable")
+    fallback_detail = server.get_item_detail("movie-1")
+    assert fallback_detail is not None and fallback_detail.can_play is True
+    assert fallback_detail.media_sources == []

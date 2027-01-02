@@ -199,10 +199,12 @@ def _build_plex_browse_item(host: str, token: str, item: Any) -> Optional[MediaS
     duration_ms = getattr(item, "duration", None)
     view_offset = getattr(item, "viewOffset", None) or 0
     percentage = round(min(100.0, view_offset / duration_ms * 100.0), 1) if duration_ms and view_offset else None
-    season_num = getattr(item, "parentIndex", None) if raw_type == "episode" else (
-        getattr(item, "index", None) if raw_type == "season" else None
+    season_num = (
+        getattr(item, "parentIndex", None)
+        if raw_type in {"episode", "track"}
+        else (getattr(item, "index", None) if raw_type == "season" else None)
     )
-    ep_num = getattr(item, "index", None) if raw_type == "episode" else None
+    ep_num = getattr(item, "index", None) if raw_type in {"episode", "track"} else None
     subtitle: Optional[str] = None
     if raw_type == "episode" and season_num is not None and ep_num is not None:
         subtitle = f"S{int(season_num):02d}E{int(ep_num):02d}"
@@ -317,6 +319,77 @@ def _parse_plex_sources(item: Any) -> list[MediaServerMediaSource]:
     return sources
 
 
+def _browse_plex_parent_children(
+    plex: Any,
+    host: str,
+    token: str,
+    parent_id: str,
+    *,
+    item_type: Optional[str],
+    safe_start: int,
+    safe_limit: int,
+) -> Optional[MediaServerBrowsePage]:
+    """
+    按父条目标识读取 Plex 合集、剧集、季、专辑或艺人的子条目并本地分页。
+
+    :param plex: 已连接的 PlexServer 实例
+    :param host: Plex 服务根地址
+    :param token: Plex 访问令牌
+    :param parent_id: 父条目标识或 metadata key
+    :param item_type: 可选类型过滤
+    :param safe_start: 零基分页偏移
+    :param safe_limit: 单页数量上限
+    :return: 分页结果；父条目不可下钻或读取失败时返回 None
+    """
+    try:
+        lookup: Any = int(parent_id) if str(parent_id).isdigit() else parent_id
+        parent_item = plex.fetchItem(lookup)
+        parent_type = str(getattr(parent_item, "type", "")).casefold() if parent_item is not None else ""
+        child_loaders = {
+            "collection": "items",
+            "show": "seasons",
+            "season": "episodes",
+            "album": "tracks",
+            "artist": "albums",
+        }
+        loader_name = child_loaders.get(parent_type)
+        if not loader_name:
+            return None
+        children = list(getattr(parent_item, loader_name)() or [])
+        built_all = [built for obj in children if (built := _build_plex_browse_item(host, token, obj))]
+        if parent_type == "show":
+            built_all.sort(key=lambda item: (item.season_number is None, item.season_number or 0))
+        elif parent_type in {"season", "album"}:
+            built_all.sort(
+                key=lambda item: (
+                    item.season_number is None,
+                    item.season_number or 0,
+                    item.episode_number is None,
+                    item.episode_number or 0,
+                )
+            )
+        if item_type:
+            wanted = {part.strip().casefold() for part in item_type.split(",") if part.strip()}
+            built_all = [
+                row for row in built_all
+                if not wanted.isdisjoint((row.item_type.casefold(), (row.media_type or "").casefold()))
+            ]
+        parent_total = len(built_all)
+        page_items = built_all[safe_start : safe_start + safe_limit]
+        next_start = safe_start + len(page_items)
+        return MediaServerBrowsePage(
+            items=page_items,
+            total_count=parent_total,
+            start_index=safe_start,
+            limit=safe_limit,
+            has_more=next_start < parent_total,
+            next_start_index=next_start if next_start < parent_total else None,
+        )
+    except Exception as err:
+        logger.debug(f"读取 Plex 子条目失败：{err}")
+        return None
+
+
 def plex_browse_items(
     plex: Any,
     host: str,
@@ -335,13 +408,13 @@ def plex_browse_items(
     limit: int = 30,
 ) -> Optional[MediaServerBrowsePage]:
     """
-    使用 Plex Section 搜索接口实现分页浏览、筛选、排序与关键词搜索（含合集下钻）。
+    使用 Plex Section 搜索接口实现分页浏览、筛选、排序与关键词搜索（含合集、剧集、季与专辑下钻）。
 
     :param plex: 已连接的 PlexServer 实例
     :param host: Plex 服务根地址
     :param token: Plex 访问令牌
     :param library_id: 目标媒体库数字标识
-    :param parent_id: 可选父合集（Collection）标识
+    :param parent_id: 可选父条目标识（合集、剧集、季、专辑或艺人）
     :param item_type: 可选维度过滤
     :param genre: 可选风格过滤
     :param year: 可选年份过滤
@@ -357,22 +430,18 @@ def plex_browse_items(
         return None
     safe_start = max(0, int(start_index))
     safe_limit = max(1, min(int(limit), 100))
-    if parent_id and str(parent_id).isdigit():
-        try:
-            parent_item = plex.fetchItem(int(parent_id))
-            if parent_item is not None and str(getattr(parent_item, "type", "")).casefold() == "collection":
-                children = list(parent_item.items() or [])
-                sliced = children[safe_start : safe_start + safe_limit]
-                items = [built for obj in sliced if (built := _build_plex_browse_item(host, token, obj))]
-                return MediaServerBrowsePage(
-                    items=items,
-                    total_count=len(children),
-                    start_index=safe_start,
-                    limit=safe_limit,
-                    has_more=(safe_start + len(items)) < len(children),
-                )
-        except Exception as err:
-            logger.debug(f"读取 Plex 合集子项失败：{err}")
+    if parent_id:
+        nested = _browse_plex_parent_children(
+            plex,
+            host,
+            token,
+            str(parent_id),
+            item_type=item_type,
+            safe_start=safe_start,
+            safe_limit=safe_limit,
+        )
+        if nested is not None:
+            return nested
     sort_key = (sort_by or "date_created").strip().casefold()
     plex_sort = _PLEX_SORT_MAP.get(sort_key, "addedAt")
     default_order = "asc" if sort_key == "name" else "desc"

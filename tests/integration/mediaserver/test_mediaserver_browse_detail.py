@@ -1928,3 +1928,154 @@ def test_chain_delete_item_cleans_local_repository_only_when_confirmed():
     chain.run_module = Mock(return_value={"deleted": True, "status_code": 204})
     assert chain.delete_item("Home", "item-1", user_token="tok", username="u") == {"deleted": True, "status_code": 204}
     repo.delete_item.assert_called_once_with(server="Home", item_id="item-1")
+
+
+def test_emby_parent_browse_includes_seasons_audio_and_natural_order() -> None:
+    """
+    Emby 系使用 parent_id 下钻剧集与专辑时应包含 Season/Audio 且默认按自然顺序升序排列，
+    同时保留自定义 default_item_types 不注入 BoxSet 的约束。
+    """
+    captured: list[dict[str, Any]] = []
+
+    def fake_get_res(_url: str, params: dict[str, Any]) -> Any:
+        """
+        捕获查询参数并返回空分页结构。
+        """
+        captured.append(dict(params))
+        return _mock_response({"Items": [], "TotalRecordCount": 0})
+
+    http = Mock()
+    http.get_res.side_effect = fake_get_res
+    emby_cfg = _emby_config(http)
+    emby_browse_items(emby_cfg, parent_id="series-1")
+    assert "Season" in captured[0]["IncludeItemTypes"]
+    assert "Audio" in captured[0]["IncludeItemTypes"]
+    assert captured[0]["SortBy"] == "ParentIndexNumber,IndexNumber,SortName"
+    assert captured[0]["SortOrder"] == "Ascending"
+    assert captured[0]["Recursive"] == "false"
+
+    ugreen_cfg = EmbyBrowseConfig(
+        host="http://ugreen.test/",
+        api_key="key",
+        user_id="u-1",
+        server_type="ugreen",
+        api_prefix="emby/",
+        request_factory=lambda: http,
+        default_item_types="Movie,Series,MusicAlbum",
+    )
+    emby_browse_items(ugreen_cfg, parent_id="album-1")
+    assert "Audio" in captured[1]["IncludeItemTypes"]
+    assert "Season" in captured[1]["IncludeItemTypes"]
+    assert "BoxSet" not in captured[1]["IncludeItemTypes"]
+
+
+def test_plex_navidrome_vyo_and_ugreen_parent_browse_support_drilldown() -> None:
+    """
+    验证 Plex、Navidrome、Vyo 与绿联内部模式使用 parent_id 下钻季、集与专辑曲目时的分页返回。
+    """
+    from app.modules.navidrome.navidrome import Navidrome
+    from app.modules.ugreen.ugreen import Ugreen
+    from app.modules.vyo.vyo import Vyo
+
+    plex_season_2 = SimpleNamespace(ratingKey="202", type="season", title="第 2 季", index=2)
+    plex_season_1 = SimpleNamespace(ratingKey="201", type="season", title="第 1 季", index=1)
+    plex_ep = SimpleNamespace(ratingKey="301", type="episode", title="试播集", parentIndex=1, index=1)
+    plex_track = SimpleNamespace(ratingKey="401", type="track", title="晴天", parentIndex=1, index=3)
+    plex_show = SimpleNamespace(type="show", seasons=Mock(return_value=[plex_season_2, plex_season_1]))
+    plex_season = SimpleNamespace(type="season", episodes=Mock(return_value=[plex_ep]))
+    plex_album = SimpleNamespace(type="album", tracks=Mock(return_value=[plex_track]))
+    plex_map = {100: plex_show, 201: plex_season, 400: plex_album}
+    plex = SimpleNamespace(
+        fetchItem=Mock(side_effect=lambda key: plex_map[key]),
+        library=SimpleNamespace(sections=Mock(return_value=[])),
+    )
+    seasons_page = plex_browse_items(plex, "http://plex.test", "tok", parent_id="100")
+    assert seasons_page is not None and [item.item_id for item in seasons_page.items] == ["201", "202"]
+    eps_page = plex_browse_items(plex, "http://plex.test", "tok", parent_id="201")
+    assert eps_page is not None and eps_page.items[0].item_type == "Episode"
+    tracks_page = plex_browse_items(plex, "http://plex.test", "tok", parent_id="400")
+    assert tracks_page is not None and tracks_page.items[0].item_type == "Audio"
+    assert tracks_page.items[0].episode_number == 3
+
+    nav = Navidrome.__new__(Navidrome)
+    nav.user = "alice"
+    nav._host = "http://nav.test"
+    nav._play_host = "http://nav.test"
+    nav._call = Mock(
+        return_value={
+            "album": {
+                "song": [
+                    {"id": "t1", "title": "第一首", "artist": "周杰伦", "album": "叶惠美", "track": 1, "duration": 240},
+                    {"id": "t2", "title": "第二首", "artist": "周杰伦", "album": "叶惠美", "track": 2, "duration": 200},
+                ]
+            }
+        }
+    )
+    nav_page = nav.browse_items(parent_id="alb-1", start_index=0, limit=1)
+    assert nav_page is not None and nav_page.total_count == 2 and nav_page.has_more is True
+    assert nav_page.next_start_index == 1 and nav_page.items[0].item_id == "t1"
+
+    vyo = Vyo.__new__(Vyo)
+    vyo._host = "http://vyo.test"
+    vyo._apikey = "secret"
+    vyo._api = SimpleNamespace(
+        is_configured=Mock(return_value=True),
+        image_url=lambda item_id, kind: f"http://vyo.test/img/{item_id}/{kind}",
+    )
+    vyo._Vyo__query_items = Mock(
+        return_value={
+            "items": [
+                {"id": "vs-2", "title": "第 2 季", "kind": "Season", "season": 2},
+                {"id": "vs-1", "title": "第 1 季", "kind": "Season", "season": 1},
+            ],
+            "total": 2,
+        }
+    )
+    vyo_page = vyo.browse_items(parent_id="v-show")
+    assert vyo_page is not None and [item.item_id for item in vyo_page.items] == ["vs-1", "vs-2"]
+    assert "Season" in vyo._Vyo__query_items.call_args.kwargs["kinds"]
+
+    ugreen = Ugreen.__new__(Ugreen)
+    ugreen._media_service_browse_config = Mock(return_value=None)
+    ugreen.is_authenticated = Mock(return_value=True)
+    ugreen._api = Mock()
+    ugreen.get_tv_episodes = Mock(return_value=("tv-1", {1: [1, 2], 2: [1]}))
+    ugreen_page = ugreen.browse_items(parent_id="tv-1")
+    assert ugreen_page is not None and [item.season_number for item in ugreen_page.items] == [1, 2]
+
+
+def test_clients_endpoint_filters_navidrome_when_music_disabled_and_play_item_syncs_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    验证关闭音乐开关时 /mediaserver/clients 过滤 Navidrome，且 MediaServerPlayItem 自动回填 item_id。
+    """
+    from app.schemas.mediaserver import MediaServerPlayItem
+
+    play_item = MediaServerPlayItem(id="ep-9", title="继续观看")
+    assert play_item.item_id == "ep-9"
+
+    app = FastAPI()
+    app.include_router(mediaserver.router, prefix="/mediaserver")
+    app.dependency_overrides[mediaserver.require_library] = lambda: SimpleNamespace(
+        sub=1, username="admin", super_user=True
+    )
+    configs = [
+        SimpleNamespace(name="MoviePilot Local", type="local"),
+        SimpleNamespace(name="家庭Emby", type="emby"),
+        SimpleNamespace(name="音乐服", type="navidrome"),
+    ]
+    monkeypatch.setattr(mediaserver, "get_mediaserver_configs", lambda: configs)
+
+    monkeypatch.setattr(mediaserver, "music_enabled", lambda: False)
+    resp_off = TestClient(app).get("/mediaserver/clients")
+    assert resp_off.status_code == 200
+    assert resp_off.json()["data"] == [
+        {"name": "MoviePilot Local", "type": "local"},
+        {"name": "家庭Emby", "type": "emby"},
+    ]
+
+    monkeypatch.setattr(mediaserver, "music_enabled", lambda: True)
+    resp_on = TestClient(app).get("/mediaserver/clients")
+    assert resp_on.status_code == 200
+    assert len(resp_on.json()["data"]) == 3

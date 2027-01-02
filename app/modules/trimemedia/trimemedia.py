@@ -27,6 +27,7 @@ from app.schemas.mediaserver import (
 )
 from app.schemas.mediaserver import MediaServerItemUserState as _SchemaMediaServerItemUserState
 from app.schemas.mediaserver import MediaServerLibrary as _SchemaMediaServerLibrary
+from app.schemas.mediaserver import MediaServerMediaSource as _SchemaMediaServerMediaSource
 from app.schemas.mediaserver import MediaServerPlayItem as _SchemaMediaServerPlayItem
 from app.schemas.mediaserver import RefreshMediaItem as _SchemaRefreshMediaItem
 from app.schemas.mediaserver import WebhookEventInfo as _SchemaWebhookEventInfo
@@ -919,6 +920,63 @@ class TrimeMedia:
             sort_options=["date_created", "premiere_date", "rating", "name"],
         )
 
+    def _detail_media_sources(
+        self,
+        item_id: str,
+        default_duration_ms: Optional[int],
+    ) -> list[_SchemaMediaServerMediaSource]:
+        """
+        尽最大努力从飞牛流列表接口提取可播放版本信息，接口异常或缺失时优雅降级为空列表。
+
+        :param item_id: 飞牛条目标识
+        :param default_duration_ms: 条目详情自带的默认时长（毫秒）
+        :return: 归一化后的媒体源列表
+        """
+        if not self._api or not _valid_stream_guid(item_id):
+            return []
+        try:
+            reply = self._api.request(f"/stream/list/{item_id}", suppress_log=True)
+        except Exception:
+            return []
+        if not reply or not getattr(reply, "success", False) or not isinstance(getattr(reply, "data", None), dict):
+            return []
+        raw_files = reply.data.get("files")
+        if not isinstance(raw_files, list):
+            return []
+        sources: list[_SchemaMediaServerMediaSource] = []
+        for entry in raw_files:
+            if not isinstance(entry, dict):
+                continue
+            raw_guid = entry.get("guid")
+            guid = str(raw_guid) if type(raw_guid) is int and raw_guid > 0 else raw_guid
+            if not isinstance(guid, str) or not _valid_stream_guid(guid):
+                continue
+            if "can_play" in entry and entry.get("can_play") not in (True, 1, "1"):
+                continue
+            raw_name = str(entry.get("name") or entry.get("file_name") or entry.get("path") or "").strip()
+            display_name = Path(raw_name).name if raw_name else None
+            raw_container = str(entry.get("container") or entry.get("format") or "").strip().lstrip(".").lower()
+            if not raw_container and display_name and "." in display_name:
+                raw_container = Path(display_name).suffix.lstrip(".").lower()
+            raw_size = entry.get("size") or entry.get("file_size")
+            size = int(raw_size) if isinstance(raw_size, int) and raw_size > 0 else None
+            raw_duration = entry.get("duration")
+            duration_ms = (
+                int(raw_duration * 1000)
+                if isinstance(raw_duration, (int, float)) and raw_duration > 0
+                else default_duration_ms
+            )
+            sources.append(
+                _SchemaMediaServerMediaSource(
+                    id=guid,
+                    name=display_name or guid,
+                    container=raw_container or None,
+                    size=size,
+                    duration_ms=duration_ms,
+                )
+            )
+        return sources
+
     def get_item_detail(
         self, item_id: str, username: Optional[str] = None
     ) -> Optional[_SchemaMediaServerItemDetail]:
@@ -938,6 +996,8 @@ class TrimeMedia:
             "douban_id": raw.douban_id,
         })
         host = (self._playhost or self._host or "").rstrip("/")
+        can_play = raw.type in {fnapi.Type.MOVIE, fnapi.Type.EPISODE, fnapi.Type.VIDEO}
+        media_sources = self._detail_media_sources(base.item_id, base.duration_ms) if can_play else []
         return _SchemaMediaServerItemDetail(
             **base.model_dump(),
             media_source=media_source,
@@ -947,8 +1007,9 @@ class TrimeMedia:
             douban_id=str(raw.douban_id) if raw.douban_id else None,
             parent_id=raw.ancestor_guid or None,
             season_name=raw.parent_title if raw.type == fnapi.Type.EPISODE else None,
+            media_sources=media_sources,
             play_url=self.__build_play_url(host, raw) if host else None,
-            can_play=raw.type in {fnapi.Type.MOVIE, fnapi.Type.EPISODE, fnapi.Type.VIDEO},
+            can_play=can_play,
         )
 
     def get_seasons(
@@ -1125,11 +1186,24 @@ class TrimeMedia:
             if item.type in [fnapi.Type.MOVIE, fnapi.Type.VIDEO]
             else MediaType.TV.value
         )
+        item_type = (
+            "Episode"
+            if item.type == fnapi.Type.EPISODE
+            else "Movie"
+            if item.type == fnapi.Type.MOVIE
+            else "Video"
+            if item.type == fnapi.Type.VIDEO
+            else "Series"
+            if item.type == fnapi.Type.TV
+            else None
+        )
         return _SchemaMediaServerPlayItem(
             id=item.guid,
+            item_id=item.guid,
             title=title,
             subtitle=subtitle,
             type=types,
+            item_type=item_type,
             image=f"{self._api.host}{item.poster}",
             link=self.__build_play_url(self._playhost or self._api.host, item),
             percent=(
