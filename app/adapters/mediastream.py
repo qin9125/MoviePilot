@@ -561,7 +561,10 @@ def _subtitle_tracks(
         ):
             continue
         suffix = candidate.stem[len(video_path.stem) :].strip("._-")
-        language_match = re.match(r"[a-z]{2,3}(?:[-_][a-z0-9]{2,8})?", suffix, re.IGNORECASE)
+        # 语言之前可能带有 default、forced 标记，需跳过后再取，避免截成 def、for
+        language_match = re.match(
+            r"(?:(?:default|forced)[._-]+)*([a-z]{2,3}(?:[-_][a-z0-9]{2,8})?)(?![a-z0-9])", suffix, re.IGNORECASE
+        )
         query = {"itemid": item_id, "subtitle_id": candidate.name}
         if server:
             query["server"] = server
@@ -570,7 +573,7 @@ def _subtitle_tracks(
             _SchemaMediaServerSubtitleTrack(
                 subtitle_id=candidate.name,
                 title=suffix.replace(".", " ").replace("_", " ").replace("-", " ") or "字幕",
-                language=language_match.group(0) if language_match else None,
+                language=language_match.group(1) if language_match else None,
                 url=str(subtitle_url),
             )
         )

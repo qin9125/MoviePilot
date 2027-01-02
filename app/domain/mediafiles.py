@@ -32,7 +32,8 @@ def _is_matching_subtitle(video_path: Path, subtitle_path: Path) -> bool:
     if not suffix or suffix[0] not in "._-":
         return False
     parts = re.split(r"[._-]+", suffix[1:])
-    flags = {"cc", "forced", "hi", "sdh"}
+    # 整理时会把默认字幕命名为 .default.chi.zh-cn，default 位于语言之前
+    flags = {"cc", "default", "forced", "hi", "sdh"}
     return bool(
         parts
         and (re.fullmatch(r"[a-z]{2,3}", parts[0]) or parts[0] in flags)

@@ -391,6 +391,35 @@ def test_subtitle_discovery_limits_to_matching_names(tmp_path: Path) -> None:
     assert all("/tmp/" not in track.url for track in tracks)
 
 
+@pytest.mark.parametrize("name, language", [
+    ("Movie.default.chi.zh-cn.srt", "chi"),
+    ("Movie.default.zh-tw.ass", "zh-tw"),
+    ("Movie.default.eng.srt", "eng"),
+    ("Movie.default.srt", None),
+    ("Movie.forced.en.srt", "en"),
+])
+def test_subtitle_discovery_accepts_flags_before_language(
+    tmp_path: Path, name: str, language: Optional[str],
+) -> None:
+    """
+    整理生成的默认字幕把 default 写在语言之前，清单和读取接口都应能找到，并返回真实语言。
+
+    :param tmp_path: 视频与字幕所在的临时目录
+    :param name: 带标记的字幕文件名
+    :param language: 清单应返回的语言标识，仅有标记时为空
+    """
+    video = tmp_path / "Movie.mkv"
+    subtitle = tmp_path / name
+    for path in (video, subtitle):
+        path.write_text("fixture", encoding="utf-8")
+    request = SimpleNamespace(url_for=lambda _name: URL("http://moviepilot.local/subtitles"))
+
+    tracks = mediastream._subtitle_tracks("movie-id", video, request)  # type: ignore[arg-type]
+
+    assert [(track.subtitle_id, track.language) for track in tracks] == [(name, language)]
+    assert mediastream._find_subtitle_path(video, name) == subtitle
+
+
 def test_subtitle_discovery_rejects_links_outside_media_directory(tmp_path: Path) -> None:
     """
     验证名称匹配的字幕符号链接不能把媒体流接口引向影片目录以外。
