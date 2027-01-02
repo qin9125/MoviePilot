@@ -247,7 +247,8 @@ def add_plugin_once_job(
     在宿主调度器追加插件一次性任务，替代插件自建 BackgroundScheduler。
 
     不重建该插件 get_service() 声明的周期服务；同 ID 重复追加时替换未执行的旧任务。
-    :return: 调度器运行中且注册成功时返回 True
+    :return: 调度器运行中且注册成功时返回 True；应用启动时插件先于调度器初始化，
+        此时在 init_plugin 中调用会返回 False，由插件自行兜底
     """
     return cast(
         bool,

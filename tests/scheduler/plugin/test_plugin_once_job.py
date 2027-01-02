@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -275,4 +276,27 @@ def test_once_job_rejected_when_scheduler_not_accepting_or_id_invalid(owner) -> 
     assert not owner.add_plugin_once_job(PID, "bad|id", owner.plugin.run_once, "非法")
     owner._accepting_submissions = lambda: False
     assert not owner.add_plugin_once_job(PID, "late", owner.plugin.run_once, "停机中")
+    assert not owner._jobs
+
+
+@pytest.mark.parametrize(
+    ("lifecycle_state", "expected_level"),
+    [("new", "info"), ("stopped", "info"), ("stopping", "warning"), ("reloading", "warning")],
+)
+def test_once_job_rejection_only_warns_while_stopping_or_reloading(
+    owner, monkeypatch, lifecycle_state, expected_level
+) -> None:
+    """
+    应用启动时插件先于调度器初始化，此时拒绝属于正常时序，不得记为警告。
+    """
+    log = Mock()
+    monkeypatch.setattr(oncejob_module, "logger", log)
+    monkeypatch.setattr(owner, "_scheduler", None)
+    owner._lifecycle_state = lifecycle_state
+    owner._accepting_submissions = lambda: False
+
+    assert owner.add_plugin_once_job(PID, "startup", owner.plugin.run_once, "启动服务") is False
+
+    assert [call[0] for call in log.method_calls] == [expected_level]
+    assert PID in log.method_calls[0].args[0]
     assert not owner._jobs

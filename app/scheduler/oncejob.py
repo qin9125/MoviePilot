@@ -50,7 +50,8 @@ class SchedulerPluginOnceJobOwner(_SchedulerOwnerBase):
         :param name: 仪表盘显示的任务名称
         :param delay_seconds: 延迟秒数，0 表示尽快执行
         :param func_kwargs: 传给执行函数的关键字参数
-        :return: 调度器运行中且注册成功时返回 True
+        :return: 调度器运行中且注册成功时返回 True；应用启动时插件先于调度器初始化，
+            此时在 init_plugin 中调用会返回 False，由插件自行兜底
         """
         if not pid or not job_id or "|" in job_id:
             logger.error(f"插件一次性任务 ID 无效：{pid} - {job_id}")
@@ -58,7 +59,11 @@ class SchedulerPluginOnceJobOwner(_SchedulerOwnerBase):
         runtime_id = self._get_plugin_once_job_id(pid, job_id)
         with self._lock:
             if not self._scheduler or not self._accepting_submissions():
-                logger.warning(f"调度器未运行，无法注册插件一次性任务：{pid} - {name}")
+                if self._lifecycle_state in {"new", "stopped"}:
+                    # 应用启动时插件先于定时器初始化，init_plugin 里追加任务必然走到这里，不是故障。
+                    logger.info(f"调度器未启动，未注册插件一次性任务：{pid} - {name}")
+                else:
+                    logger.warning(f"调度器正在停止或重载，无法注册插件一次性任务：{pid} - {name}")
                 return False
             self._prune_plugin_once_jobs(pid)
             self._remove_scheduled_job(runtime_id)
