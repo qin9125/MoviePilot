@@ -2979,20 +2979,20 @@ class TransHandler:
         :return: 保留字幕扩展名并追加已识别语言标记的路径
         """
         _zhcn_sub_re = (
-            r"([.\[(\s](((zh[-_])?(cn|ch[si]|sg|sc))|zho?"
+            r"([.\[(\s](((zh[-_])?(cn|ch[si]|sg|sc))|zh[-_]hans([-_](cn|sg))?|zho?"
             r"|chinese|(cn|ch[si]|sg|zho?)[-_&]?(cn|ch[si]|sg|zho?|eng|jap|ja|jpn)"
             r"|eng[-_&]?(cn|ch[si]|sg|zho?)|(jap|ja|jpn)[-_&]?(cn|ch[si]|sg|zho?)"
-            r"|简[体中]?)[.\])\s])"
+            r"|[简簡][体體中英日]?)[.\])\s])"
             r"|([\u4e00-\u9fa5]{0,3}[中双][\u4e00-\u9fa5]{0,2}[字文语][\u4e00-\u9fa5]{0,3})"
-            r"|简体|简中|JPSC|sc_jp"
+            r"|[简簡][体體中]|JPSC|sc_jp"
             r"|(?<![a-z0-9])gb(?![a-z0-9])"
         )
         _zhtw_sub_re = (
-            r"([.\[(\s](((zh[-_])?(hk|tw|cht|tc))"
+            r"([.\[(\s](((zh[-_])?(hk|tw|cht|tc))|zh[-_]hant([-_](hk|mo|tw))?"
             r"|cht[-_&]?(cht|eng|jap|ja|jpn)"
             r"|eng[-_&]?cht|(jap|ja|jpn)[-_&]?cht"
-            r"|繁[体中]?)[.\])\s])"
-            r"|繁体中[文字]|中[文字]繁体|繁体|JPTC|tc_jp"
+            r"|繁[体體中英日]?)[.\])\s])"
+            r"|繁体|(?<![简簡])繁([體中]|[英日][双雙][语語])|JPTC|tc_jp"
             r"|(?<![a-z0-9])big5(?![a-z0-9])"
         )
         _ja_sub_re = (
@@ -3006,7 +3006,8 @@ class TransHandler:
         file_ext = f".{sub_item.extension}"
         new_file_type = ""
 
-        # 先识别繁中，避免“繁体中文/繁中字”等名称被后面的“中文/中字”简中兜底规则误判。
+        # 先识别繁中，避免“繁体中文/繁中字”等名称被后面的“中文/中字”简中兜底规则误判；
+        # 发布名中的“简繁中字/简繁日双语”表示两种字幕都有，仍以 .sc/.tc 等文件标记为准。
         if re.search(_zhtw_sub_re, sub_item.name or "", re.I):
             new_file_type = ".zh-tw"
         elif re.search(_zhcn_sub_re, sub_item.name or "", re.I):

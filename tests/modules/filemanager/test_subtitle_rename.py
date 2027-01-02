@@ -75,3 +75,56 @@ def test_english_subtitle_tag_before_extension(sub_name: str, default_sub: str, 
     """
     renamed = _rename_subtitle(sub_name, default_sub=default_sub)
     assert renamed.name == f"24 Hours.2001.S02E01.[tmdbid=14064]{expected_tag}.srt"
+
+
+@pytest.mark.usefixtures("_restore_subtitle_setting")
+@pytest.mark.parametrize(
+    ("simplified", "traditional"),
+    [
+        ("zh-Hans", "zh-Hant"),
+        ("zh_Hans_CN", "zh_Hant_TW"),
+        ("zh-Hans-SG", "zh-Hant-HK"),
+        ("简体中文", "繁體中文"),
+        ("簡體", "繁體"),
+        ("简中字幕", "繁中字幕"),
+        ("简日双语", "繁日双语"),
+        ("简英", "繁英"),
+    ],
+)
+def test_simplified_and_traditional_subtitles_keep_separate_targets(simplified: str, traditional: str) -> None:
+    """
+    同一集的简体与繁体字幕应得到各自的语言标记；目标同名时后整理的字幕会覆盖先整理的字幕。
+
+    :param simplified: 字幕文件名中的简体标记
+    :param traditional: 字幕文件名中的繁体标记
+    """
+    names = [
+        _rename_subtitle(f"Example.Show.S01E03.{tag}.srt", default_sub="zh-cn").name
+        for tag in (simplified, traditional)
+    ]
+    assert names == [
+        "24 Hours.2001.S02E01.[tmdbid=14064].default.chi.zh-cn.srt",
+        "24 Hours.2001.S02E01.[tmdbid=14064].zh-tw.srt",
+    ]
+
+
+@pytest.mark.usefixtures("_restore_subtitle_setting")
+@pytest.mark.parametrize(
+    ("sub_name", "expected_tag"),
+    [
+        ("[Group] Example Show [03][简繁日双语].sc.srt", ".default.chi.zh-cn"),
+        ("[Group] Example Show [03][简繁日双语].tc.srt", ".zh-tw"),
+        ("[Group] Example Show [03][简繁中字].chs.srt", ".default.chi.zh-cn"),
+        ("[Group] Example Show [03][简繁中字].cht.srt", ".zh-tw"),
+        ("Dear.Hans.2024.srt", ""),
+    ],
+)
+def test_release_name_does_not_override_subtitle_tag(sub_name: str, expected_tag: str) -> None:
+    """
+    发布名标注简繁都有时以文件自身标记为准；人名 Hans 没有 zh 前缀，不识别为简体。
+
+    :param sub_name: 带发布名的字幕文件名
+    :param expected_tag: 目标文件名应追加的语言标记，未识别时为空
+    """
+    renamed = _rename_subtitle(sub_name, default_sub="zh-cn")
+    assert renamed.name == f"24 Hours.2001.S02E01.[tmdbid=14064]{expected_tag}.srt"
